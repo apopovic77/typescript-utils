@@ -13,6 +13,9 @@ const SPRING_DONE = 9.233;
  *   both where the value is and how fast it moves, so there is no kink however often the target changes.
  *   `duration` is the time a move from rest needs for 99.9 % of its way; the easing is not used. A changed
  *   duration counts from the next target on, the running move keeps its own.
+ *   Numbers and everything that lerps move exactly like that. A rotation (slerp) does not jump and arrives;
+ *   at a new target its components may change sign, which is the same rotation. A value that cannot be mixed
+ *   (a flag, a name) switches once, when half of the way is done.
  *
  * Time comes from a clock in milliseconds: the browser's high-resolution clock unless another one is set for
  * all properties (`InterpolatedProperty.defaultClock`) or for one (`setClock`), e.g. for tests, slow motion
@@ -106,8 +109,12 @@ export class InterpolatedProperty extends SettingsProperty {
         const elapsed = this.elapsed();
         if (this._springEnabled) {
             const x = this._moveOmega * elapsed;
+            const left = (1 + x) * Math.exp(-x);
+            // a value that cannot be mixed (a flag, a name) switches once, when half of the way is done
+            if (!this.canMix(this._startValue, this._targetValue))
+                return left < 0.5 ? this._targetValue : this._startValue;
             const from = this.interpolate(this._startValue, this._springLead ?? this._startValue, x / (1 + x));
-            return this.interpolate(this._targetValue, from, (1 + x) * Math.exp(-x));
+            return this.interpolate(this._targetValue, from, left);
         }
         if (elapsed >= this._duration) {
             return this._targetValue;
@@ -131,15 +138,20 @@ export class InterpolatedProperty extends SettingsProperty {
         }
         if (this.isInterpolating) {
             if (this._springEnabled && newValue !== null) {
-                // keep the speed: the new lead is where the value was heading, value + velocity/ω,
-                // which is the old lead drawn towards the old target by e^(−ωτ)
                 const was = this._moveOmega, next = this.springOmega;
-                const lead = this._springLead ?? this._startValue;
-                let heading = this.interpolate(this._targetValue, lead, Math.exp(-was * this.elapsed()));
-                // another duration from here on: the same speed is another distance ahead
-                if (next !== was)
-                    heading = Number.isFinite(next) ? this.interpolate(oldValue, heading, was / next) : null;
-                this._springLead = heading;
+                if (this.canMix(oldValue, newValue) && this.canMix(this._targetValue, newValue)) {
+                    // keep the speed: the new lead is where the value was heading, value + velocity/ω,
+                    // which is the old lead drawn towards the old target by e^(−ωτ)
+                    const lead = this._springLead ?? this._startValue;
+                    let heading = this.interpolate(this._targetValue, lead, Math.exp(-was * this.elapsed()));
+                    // another duration from here on: the same speed is another distance ahead
+                    if (next !== was)
+                        heading = next > 0 && Number.isFinite(next) ? this.interpolate(oldValue, heading, was / next) : null;
+                    this._springLead = heading;
+                }
+                else {
+                    this._springLead = null;
+                }
                 this._moveOmega = next;
             }
             else {
@@ -184,6 +196,8 @@ export class InterpolatedProperty extends SettingsProperty {
         }
     }
     setDuration(duration) {
+        // a move that has ended under the old duration has ended: a longer one must not bring it back
+        void this.isInterpolating;
         this._duration = duration;
         return this;
     }
@@ -222,15 +236,27 @@ export class InterpolatedProperty extends SettingsProperty {
      * about 1.27 × duration after a start from rest). From then on the value is exactly the target.
      */
     setRestFraction(fraction) {
-        this._restFraction = Math.min(Math.max(fraction, 1e-12), 0.5);
+        if (Number.isFinite(fraction))
+            this._restFraction = Math.min(Math.max(fraction, 1e-12), 0.5);
         return this;
     }
     get restFraction() {
         return this._restFraction;
     }
-    /** Give this property its own clock (milliseconds); null = the shared `InterpolatedProperty.defaultClock`. */
+    /**
+     * Give this property its own clock (milliseconds); null = the shared `InterpolatedProperty.defaultClock`.
+     * A running move (or sine) goes on from where it is on the new clock. Replacing `defaultClock` itself
+     * cannot do that for the properties that use it: do it before they move.
+     */
     setClock(clock) {
+        if (clock === this._clock)
+            return this;
+        const moving = this.isInterpolating, before = this.now();
         this._clock = clock;
+        const shift = this.now() - before;
+        if (moving && this._animationStartTime !== null)
+            this._animationStartTime += shift;
+        this._sinStartTimeMs += shift;
         return this;
     }
     get isInterpolating() {
@@ -238,20 +264,32 @@ export class InterpolatedProperty extends SettingsProperty {
             return false; // sine mode overrides normal interpolation
         if (this._animationStartTime === null || this._targetValue === null)
             return false;
-        if (this._springEnabled) {
-            return Number.isFinite(this._moveOmega) && this.springLeft(this.elapsed()) >= this._restFraction;
+        const running = this._springEnabled
+            ? Number.isFinite(this._moveOmega) && this.springLeft(this.elapsed()) >= this._restFraction
+            : this.elapsed() < this._duration;
+        // a move that was seen finished stays finished, whatever the clock reads later (another clock,
+        // a clock set back): it must never run a second time
+        if (!running) {
+            this._animationStartTime = null;
+            this._springLead = null;
         }
-        return this.elapsed() < this._duration;
+        return running;
     }
     /**
-     * How fast the value changes right now, per second. Numbers only; 0 for other types and at rest.
+     * How fast the value changes right now, per second. Numbers only; 0 for other types and at rest. It is the
+     * speed of this property's own move: one that has no value of its own and follows a parent reports 0.
      */
     get velocity() {
         if (this._sinEnabled) {
-            if (typeof this.targetValue !== 'number')
+            const base = this.targetValue;
+            if (typeof base !== 'number')
                 return 0;
             const w = 2 * Math.PI * this._sinFrequencyHz;
-            return this._sinAmplitude * w * Math.cos(w * (this.now() - this._sinStartTimeMs) / 1000 + this._sinPhaseRad);
+            const angle = w * (this.now() - this._sinStartTimeMs) / 1000 + this._sinPhaseRad;
+            const raw = base + this._sinAmplitude * Math.sin(angle);
+            if (this.clampToBounds(raw) !== raw)
+                return 0; // held at a bound
+            return this._sinAmplitude * w * Math.cos(angle);
         }
         if (!this.isInterpolating)
             return 0;
@@ -264,9 +302,11 @@ export class InterpolatedProperty extends SettingsProperty {
             const lead = typeof this._springLead === 'number' ? this._springLead : start;
             return w * Math.exp(-x) * ((lead - target) * (1 - x) - (start - target));
         }
-        // the slope of the easing curve, measured over a small step
+        // the slope of the easing curve, measured over a small step that stays inside the curve (some curves
+        // jump at their very end, e.g. exponentialOut from 0.999 to 1)
         const t = tau / this._duration, h = 1e-4;
-        const a = Math.max(0, t - h), b = Math.min(1, t + h);
+        const a = t + h < 1 ? Math.max(0, t - h) : t - h;
+        const b = t + h < 1 ? t + h : t;
         return (target - start) * (this._easing(b) - this._easing(a)) / ((b - a) * this._duration);
     }
     get duration() {
@@ -301,6 +341,12 @@ export class InterpolatedProperty extends SettingsProperty {
         }
         return this._duration > 0 ? Math.min(this.elapsed() / this._duration, 1) : 1;
     }
+    /** Can the two values be mixed (numbers, things that lerp or slerp), or only be switched? */
+    canMix(a, b) {
+        if (typeof a === 'number' && typeof b === 'number')
+            return true;
+        return (isSlerpable(a) && isSlerpable(b)) || (isLerpable(a) && isLerpable(b));
+    }
     interpolate(start, end, t) {
         if (isSlerpable(start) && isSlerpable(end)) {
             return start.slerp(end, t);
@@ -334,8 +380,7 @@ export class InterpolatedProperty extends SettingsProperty {
         return this;
     }
     withDuration(duration) {
-        this._duration = duration;
-        return this;
+        return this.setDuration(duration);
     }
     withSpring(enabled = true) {
         return this.setSpring(enabled);

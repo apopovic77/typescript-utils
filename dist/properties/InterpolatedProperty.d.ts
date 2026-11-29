@@ -13,6 +13,9 @@ export type PropertyClock = () => number;
  *   both where the value is and how fast it moves, so there is no kink however often the target changes.
  *   `duration` is the time a move from rest needs for 99.9 % of its way; the easing is not used. A changed
  *   duration counts from the next target on, the running move keeps its own.
+ *   Numbers and everything that lerps move exactly like that. A rotation (slerp) does not jump and arrives;
+ *   at a new target its components may change sign, which is the same rotation. A value that cannot be mixed
+ *   (a flag, a name) switches once, when half of the way is done.
  *
  * Time comes from a clock in milliseconds: the browser's high-resolution clock unless another one is set for
  * all properties (`InterpolatedProperty.defaultClock`) or for one (`setClock`), e.g. for tests, slow motion
@@ -74,17 +77,24 @@ export declare class InterpolatedProperty<T> extends SettingsProperty<T> {
      */
     setRestFraction(fraction: number): this;
     get restFraction(): number;
-    /** Give this property its own clock (milliseconds); null = the shared `InterpolatedProperty.defaultClock`. */
+    /**
+     * Give this property its own clock (milliseconds); null = the shared `InterpolatedProperty.defaultClock`.
+     * A running move (or sine) goes on from where it is on the new clock. Replacing `defaultClock` itself
+     * cannot do that for the properties that use it: do it before they move.
+     */
     setClock(clock: PropertyClock | null): this;
     get isInterpolating(): boolean;
     /**
-     * How fast the value changes right now, per second. Numbers only; 0 for other types and at rest.
+     * How fast the value changes right now, per second. Numbers only; 0 for other types and at rest. It is the
+     * speed of this property's own move: one that has no value of its own and follows a parent reports 0.
      */
     get velocity(): number;
     get duration(): number;
     get targetValue(): T | null;
     set targetValue(newValue: T | null);
     get progress(): number;
+    /** Can the two values be mixed (numbers, things that lerp or slerp), or only be switched? */
+    private canMix;
     private interpolate;
     protected isEqual(a: T | null, b: T | null): boolean;
     static create<T>(name: string, initialValue: T | null, defaultValue: T | null, duration?: number, groupName?: string, parent?: SettingsProperty<T>): InterpolatedProperty<T>;

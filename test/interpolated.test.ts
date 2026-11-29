@@ -47,13 +47,24 @@ const OMEGA = (duration: number) => 9.233 / duration;
 }
 {
   at(0);
-  const p = num(0, 1).setEasing(Easing.linear);
-  p.value = 8; at(0.3);
-  ok(near(p.value!, 2.4) && near(p.velocity, 8, 1e-6), `eased: velocity is the slope of the curve (${p.velocity})`);
-  const q = num(0, 1).setEasing(Easing.easeInOutQuad);
-  at(1); q.value = 4; at(1.25);
-  const v = q.velocity; at(1.2501); const a = q.value!; at(1.2499); const b = q.value!;
-  ok(near(v, (a - b) / 0.0002, 1e-3), `eased, any curve: velocity matches the measured slope (${v})`);
+  const p = num(0, 0.5).setEasing(Easing.linear);
+  p.value = 8; at(0.15);
+  ok(near(p.value!, 2.4) && near(p.velocity, 16, 1e-6), `eased: velocity is the slope of the curve, per second (${p.velocity})`);
+  const q = num(0, 0.4).setEasing(Easing.easeInCubic);
+  at(1); q.value = 4; at(1.3);
+  // easeInCubic: 4·(t/0.4)³, slope 12·t²/0.4³
+  ok(near(q.velocity, 12 * 0.09 / 0.064, 1e-3), `eased, a curved curve: velocity is its slope (${q.velocity})`);
+  // the default curve jumps at its very end (0.999 → 1): the slope must not see that jump
+  const e = num(0, 0.5);
+  at(2); e.value = 100; at(2.49996);
+  const slope = 100 * 10 * Math.LN2 * Math.pow(2, -10 * 0.99992) / 0.5;
+  ok(near(e.velocity, slope, 0.05), `eased, default curve, last moment: the true slope, no spike (${e.velocity.toFixed(3)}, true ${slope.toFixed(3)})`);
+  // a child without a value of its own follows its parent but has no move of its own
+  at(0);
+  const par = num(0, 1).setEasing(Easing.linear);
+  const kid = new InterpolatedProperty<number>('k', null, null, 1, undefined, par).setClock(clock);
+  par.value = 10; at(0.5);
+  ok(kid.value === 5 && kid.velocity === 0 && near(par.velocity, 10, 1e-6), 'velocity is the speed of the own move: a child that follows its parent reports 0');
 }
 
 // ------------------------------------------------------------------ the clock
@@ -69,18 +80,49 @@ const OMEGA = (duration: number) => 9.233 / duration;
   const q = new InterpolatedProperty<number>('n', 0, null, 1).setEasing(Easing.linear);
   q.value = 10; shared = 250;
   ok(near(q.value!, 2.5), 'a property without one uses the shared default clock');
-  p.setClock(null); shared = 250;
+  // back to the shared clock in the middle of the move: it goes on from where it is
+  p.setClock(null);
+  ok(near(p.value!, 5), 'setClock(null) on the way: the value does not jump');
+  shared += 250;
+  ok(near(p.value!, 7.5), 'and it runs on the shared clock from there');
   InterpolatedProperty.defaultClock = before;
-  const r = new InterpolatedProperty<number>('n', 1, null, 0.01);
-  r.value = 2;
-  ok(r.isInterpolating && typeof r.value === 'number', 'the default clock is the real one');
+  ok(Math.abs(InterpolatedProperty.defaultClock() - performance.now()) < 50 && performance.now() > 0, 'the default clock is the real one');
 
+  // another clock on the way (slow motion): no jump, and then at the new pace
   at(0);
+  let slow = 77777;
+  const m = num(0, 1).setEasing(Easing.linear);
+  m.value = 10; at(0.4);
+  m.setClock(() => slow);
+  ok(near(m.value!, 4), 'another clock on the way: the value does not jump');
+  slow += 100; at(999);
+  ok(near(m.value!, 5), 'and listens to the new clock only');
+
+  // a finished move stays finished, whatever the clock reads later
+  at(100);
+  const f = num(0, 0.5); f.value = 10; at(105);
+  const done = !f.isInterpolating && f.value === 10;
+  at(0);
+  ok(done && f.value === 10 && !f.isInterpolating && f.progress === 1, 'a finished move does not run again when the clock is set back');
+  const g = num(0, 0.5).setSpring(); at(100); g.value = 10; at(105); const gdone = g.value === 10; at(0);
+  ok(gdone && g.value === 10 && !g.isInterpolating, 'the same for a spring');
+  // a clock that steps back during a move: the value waits, it does not run backwards past its start
+  at(10);
+  const w = num(0, 1).setEasing(Easing.linear); w.value = 10; at(10.5); const half = w.value!; at(9);
+  ok(near(half, 5) && w.value === 0 && w.isInterpolating, 'a clock that steps back during a move: the value waits at its start');
+
+  at(7);
   const s = num(3);
   s.enableSinAnimation({ amplitude: 2, frequencyHz: 1 });
-  at(0.25);
-  ok(near(s.value!, 5) && near(s.velocity, 0, 1e-9), 'sine mode runs on the clock (quarter period: at the top, speed 0)');
-  at(0.5); ok(near(s.value!, 3, 1e-9) && near(s.velocity, -4 * Math.PI, 1e-9), 'sine mode: velocity at the zero crossing');
+  at(7.25);
+  ok(near(s.value!, 5) && near(s.velocity, 0, 1e-9), 'sine mode runs on the clock, from the moment it was switched on (quarter period: at the top, speed 0)');
+  at(7.5); ok(near(s.value!, 3, 1e-9) && near(s.velocity, -4 * Math.PI, 1e-9), 'sine mode: velocity at the zero crossing');
+  s.setBounds(2, 4); at(7.25);
+  ok(s.value === 4 && s.velocity === 0, 'sine mode held at a bound: velocity 0');
+  at(7.5);
+  let own2 = 123456;
+  s.setBounds(undefined, undefined).setClock(() => own2);
+  ok(near(s.value!, 3, 1e-9), 'sine mode, another clock: the phase does not jump');
 }
 
 // ------------------------------------------------------------------ spring, numbers
@@ -151,9 +193,42 @@ const OMEGA = (duration: number) => 9.233 / duration;
     }
     ok(off < 1e-6, `and from there the slower spring (off by ${off.toExponential(1)})`);
   }
+  // switching the mode when nothing moves: nothing starts
   at(0);
-  const st = num(0, 0.2); st.value = 1; at(50); st.setSpring();
-  ok(!st.isInterpolating && st.value === 1, 'switching to spring long after a move: at rest');
+  const st = num(0, 0.2).setSpring(); st.value = 1; at(0.2 * 1.3);
+  st.setDuration(10); st.setSpring(false);
+  ok(!st.isInterpolating && st.value === 1, 'spring arrived, then a long duration and back to eased: still at rest');
+  at(0);
+  const st2 = num(0, 0.2); st2.value = 1; at(0.25); st2.setDuration(10); st2.setSpring();
+  ok(!st2.isInterpolating && st2.value === 1, 'eased arrived, then a long duration and spring: still at rest');
+
+  // odd input does not break a property
+  at(0);
+  const odd = num(0, 0.5).setSpring(); odd.value = 10; at(0.1);
+  odd.setRestFraction(NaN);
+  ok(odd.restFraction === 1e-4 && odd.isInterpolating, 'a rest fraction that is no number is ignored');
+  odd.setDuration(Infinity); odd.value = 20; at(0.2);
+  ok(Number.isFinite(odd.value!) && Number.isFinite(odd.velocity), 'an endless duration on the way gives no NaN');
+  at(0);
+  const arr = num(0, 0.5).setSpring(); arr.value = 100; at(0.5 * 1.3);
+  const there = arr.value === 100 && !arr.isInterpolating;
+  arr.setRestFraction(1e-9);
+  ok(there && arr.value === 100 && !arr.isInterpolating, 'a smaller rest fraction does not wake a spring that has arrived');
+
+  // setImmediate, null and sine in spring mode
+  at(0);
+  const im = num(0, 0.5).setSpring(); im.value = 10; at(0.1); im.setImmediate(3);
+  ok(im.value === 3 && !im.isInterpolating && im.velocity === 0, 'spring: setImmediate is there at once, at rest');
+  im.value = 4; at(0.11);
+  ok(im.value! > 3 && im.value! < 3.05 && im.velocity > 0, 'and the next move starts from rest');
+  im.value = null;
+  ok(im.value === null && !im.isInterpolating, 'spring: null is no value and no move');
+  im.value = 8;
+  ok(im.value === 8 && !im.isInterpolating, 'and a value after null is there at once, as in eased mode');
+  im.value = 20; at(0.2); im.enableSinAnimation({ amplitude: 1, frequencyHz: 1 });
+  ok(near(im.value!, 20) && !im.isInterpolating, 'spring, then sine: swings round the target');
+  im.disableSinAnimation();
+  ok(im.value === 20 && !im.isInterpolating, 'and without sine it rests on the target');
 
   // rest fraction
   at(0);
@@ -183,7 +258,8 @@ const OMEGA = (duration: number) => 9.233 / duration;
   at(0);
   const c = num(2, 0.3).setSpring().setRestFraction(0.01).clone() as InterpolatedProperty<number>;
   c.value = 4; at(0.1);
-  ok(c.isSpring && c.restFraction === 0.01 && c.value! > 2 && c.value! < 4, 'clone keeps spring mode, rest fraction and clock');
+  const wc = OMEGA(0.3) * 0.1;
+  ok(c.isSpring && c.restFraction === 0.01 && near(c.value!, 4 - 2 * (1 + wc) * Math.exp(-wc), 1e-12), 'clone keeps spring mode, rest fraction and clock');
   at(0);
   const parent = num(5).setSpring();
   const child = new InterpolatedProperty<number>('c', null, null, 0.5, undefined, parent).setClock(clock);
@@ -224,6 +300,12 @@ const OMEGA = (duration: number) => 9.233 / duration;
   q.value = a; at(0.1);
   const before = q.value!; q.value = b; const after = q.value!;
   ok(before.equals(after, 1e-9), 'a rotation: a new target on the way does not jump');
+  // the far side: the components may change sign there, the rotation is the same
+  const far = Quaternion.fromAxisAngle(new Vector3(0, 1, 0), -Math.PI * 0.9);
+  const b4 = q.value!; q.value = far; const af = q.value!;
+  const dotq = b4.x * af.x + b4.y * af.y + b4.z * af.z + b4.w * af.w;
+  ok(near(Math.abs(dotq), 1, 1e-9), 'a rotation, a target on the far side: still the same rotation at that moment');
+  q.value = b;
   let unit = true;
   for (let t = 0.1; t < 0.8; t += 0.03) { at(t); if (!near(q.value!.length(), 1, 1e-6)) unit = false; }
   ok(unit, 'a rotation stays a rotation on the way (unit length)');
@@ -234,6 +316,19 @@ const OMEGA = (duration: number) => 9.233 / duration;
   s.value = 'b';
   ok(s.value === 'a', 'a value that cannot be mixed keeps the old one at first');
   at(0.3); ok(s.value === 'b', 'and switches on the way');
+  at(5);
+  // a target given up before the switch is never shown
+  const flag = new InterpolatedProperty<boolean>('f', false, null, 1).setClock(clock).setSpring();
+  flag.value = true; at(5.1); flag.value = false;
+  let shown = false;
+  for (let t = 5.1; t < 7; t += 0.005) { at(t); if (flag.value === true) shown = true; }
+  ok(!shown && flag.value === false, 'a flag turned back before it switched never shows the given-up value');
+  at(10);
+  const name = new InterpolatedProperty<string>('s', 'a', null, 1).setClock(clock).setSpring();
+  name.value = 'b'; at(10.1); name.value = 'c';
+  const seen = new Set<string>();
+  for (let t = 10.1; t < 12; t += 0.005) { at(t); seen.add(name.value!); }
+  ok(!seen.has('b') && seen.has('a') && name.value === 'c', 'a name: from a to c, never the b that was given up');
 }
 
 console.log(fail ? `\n${fail} FAILED` : '\nALL PASSED');
