@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./interpolated": {
+      "types": "./dist/properties/InterpolatedProperty.d.ts",
+      "import": "./dist/properties/InterpolatedProperty.js"
     }
   },
   "scripts": {

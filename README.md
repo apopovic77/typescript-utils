@@ -228,6 +228,15 @@ x.isInterpolating;    // false once it has arrived; the value is then exactly th
   `setRestFraction` changes that.
 - `setSpring(false)` goes back to the easing curve, also in the middle of a move.
 
+### Without three.js
+
+The package entry also carries the vector and colour types, which import `three`. A project that only wants
+the property (a 2D canvas, a server) imports it on its own path and needs no `three`:
+
+```typescript
+import { InterpolatedProperty } from '@arkturian/typescript-utils/interpolated';
+```
+
 ### The Clock
 
 Time comes from `performance.now()` unless you say otherwise. Tests, slow motion or a paused scene set their
