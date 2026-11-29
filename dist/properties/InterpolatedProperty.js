@@ -1,19 +1,41 @@
 import { Easing } from '../types/easing';
 import { isLerpable, isEquatable, isSlerpable } from '../types/type-guards';
 import { SettingsProperty } from './SettingsProperty';
+/** ω·duration at which a spring from rest has done 99.9 % of its way ((1 + x)·e^(−x) = 0.001). */
+const SPRING_DONE = 9.233;
 /**
  * A property that interpolates between values over time.
+ *
+ * Two ways to move:
+ * - eased (default): from the value at the moment of the change to the target, along the easing curve, in
+ *   `duration` seconds. A new target in the middle of the way starts the curve again from where the value is.
+ * - spring (`setSpring()`): critically damped, in closed form. A new target in the middle of the way keeps
+ *   both where the value is and how fast it moves, so there is no kink however often the target changes.
+ *   `duration` is the time a move from rest needs for 99.9 % of its way; the easing is not used.
+ *
+ * Time comes from a clock in milliseconds: the browser's high-resolution clock unless another one is set for
+ * all properties (`InterpolatedProperty.defaultClock`) or for one (`setClock`), e.g. for tests, slow motion
+ * or a paused scene.
+ *
  * @template T The type of the property value.
  */
 export class InterpolatedProperty extends SettingsProperty {
     constructor(name, initialValue, defaultValue, defaultDuration = 0.5, groupName, parent) {
         super(name, defaultValue, groupName);
         this._targetValue = null;
+        /** When the running move began (clock time); null = no move running. */
         this._animationStartTime = null;
         this._startValue = null;
         this._duration = 0.5;
         this._easing = Easing.exponentialOut;
+        this._clock = null;
         this.showCurrentValueInUI = false;
+        // === Spring mode ===
+        this._springEnabled = false;
+        /** Where the value would be heading at the start of the move: start + velocity/ω (the start itself from rest). */
+        this._springLead = null;
+        /** A spring counts as arrived when less than this share of its way is left. */
+        this._restFraction = 1e-4;
         // === Sin animation mode (numeric-only) ===
         this._sinEnabled = false;
         this._sinAmplitude = 0;
@@ -32,7 +54,29 @@ export class InterpolatedProperty extends SettingsProperty {
         else {
             this._startValue = {};
         }
-        this._animationStartTime = 0;
+        this._animationStartTime = null;
+    }
+    /** The current time of this property's clock, in milliseconds. */
+    now() {
+        return (this._clock ?? InterpolatedProperty.defaultClock)();
+    }
+    /** Seconds since the running move began (0 if none is running). */
+    elapsed() {
+        return this._animationStartTime === null ? 0 : Math.max(0, (this.now() - this._animationStartTime) / 1000);
+    }
+    /** The stiffness ω of the spring for the current duration. */
+    get springOmega() {
+        return SPRING_DONE / this._duration;
+    }
+    /**
+     * The share of the way a spring has left after `tau` seconds: (1 + ωτ)·e^(−ωτ), falling from 1 to 0.
+     * The value is `target.mix(start.mix(lead, s), k)` with s = ωτ / (1 + ωτ) and k this share, which is the
+     * closed form target + ((start − target) + ωτ·(lead − target))·e^(−ωτ) written with interpolations only,
+     * so it also works for vectors, colours and anything else that can lerp.
+     */
+    springLeft(tau) {
+        const x = this.springOmega * tau;
+        return (1 + x) * Math.exp(-x);
     }
     duGetValue() {
         // When sine animation is enabled, we oscillate around the target (or parent target) value
@@ -43,7 +87,7 @@ export class InterpolatedProperty extends SettingsProperty {
                 return null;
             }
             if (typeof base === 'number') {
-                const nowMs = performance.now();
+                const nowMs = this.now();
                 const tSec = (nowMs - this._sinStartTimeMs) / 1000;
                 const value = base + this._sinAmplitude * Math.sin(2 * Math.PI * this._sinFrequencyHz * tSec + this._sinPhaseRad);
                 return this.clampToBounds(value);
@@ -56,8 +100,12 @@ export class InterpolatedProperty extends SettingsProperty {
         if (!this.isInterpolating) {
             return this._targetValue;
         }
-        const now = performance.now();
-        const elapsed = (now - this._animationStartTime) / 1000;
+        const elapsed = this.elapsed();
+        if (this._springEnabled) {
+            const x = this.springOmega * elapsed;
+            const from = this.interpolate(this._startValue, this._springLead ?? this._startValue, x / (1 + x));
+            return this.interpolate(this._targetValue, from, (1 + x) * Math.exp(-x));
+        }
         if (elapsed >= this._duration) {
             return this._targetValue;
         }
@@ -74,27 +122,38 @@ export class InterpolatedProperty extends SettingsProperty {
         if (this._sinEnabled) {
             this._targetValue = newValue;
             this._startValue = newValue; // not used in sine mode
-            this._animationStartTime = 0;
+            this._springLead = null;
+            this._animationStartTime = null;
             return;
         }
         if (this.isInterpolating) {
+            if (this._springEnabled && newValue !== null) {
+                // keep the speed: the new lead is where the value was heading, start + velocity/ω,
+                // which is the old lead drawn towards the old target by e^(−ωτ)
+                const lead = this._springLead ?? this._startValue;
+                this._springLead = this.interpolate(this._targetValue, lead, Math.exp(-this.springOmega * this.elapsed()));
+            }
+            else {
+                this._springLead = null;
+            }
             this._targetValue = newValue;
             this._startValue = oldValue; // Re-capture the start value for the new curve
-            this._animationStartTime = performance.now(); // Reset time to start the new curve
+            this._animationStartTime = this.now(); // Reset time to start the new curve
             return;
         }
         this._targetValue = newValue;
+        this._springLead = null; // from rest
         if (newValue === null) {
-            this._animationStartTime = 0;
+            this._animationStartTime = null;
             return;
         }
         if (oldValue === null) {
             this._startValue = newValue;
-            this._animationStartTime = 0;
+            this._animationStartTime = null;
         }
         else {
             this._startValue = oldValue;
-            this._animationStartTime = performance.now();
+            this._animationStartTime = this.now();
         }
     }
     setImmediate(value) {
@@ -107,7 +166,8 @@ export class InterpolatedProperty extends SettingsProperty {
         if (value !== null) {
             this._startValue = value;
         }
-        this._animationStartTime = 0; // ALWAYS stop animation
+        this._springLead = null;
+        this._animationStartTime = null; // ALWAYS stop animation
         // Only fire change event if value actually changed
         if (wasChanged) {
             this.fireChangeEvent(value, oldValue);
@@ -121,14 +181,79 @@ export class InterpolatedProperty extends SettingsProperty {
         this._easing = easing;
         return this;
     }
+    /**
+     * Move as a critically damped spring instead of along the easing curve (see the class description).
+     * Switching in the middle of a move goes on from where the value is; a number also keeps its speed.
+     */
+    setSpring(enabled = true) {
+        if (enabled === this._springEnabled)
+            return this;
+        if (this.isInterpolating) {
+            const current = this.duGetValue();
+            const speed = this.velocity;
+            this._startValue = current;
+            this._springLead = enabled && typeof current === 'number' && this._duration > 0
+                ? (current + speed * this._duration / SPRING_DONE)
+                : null;
+            this._animationStartTime = this.now();
+        }
+        this._springEnabled = enabled;
+        return this;
+    }
+    get isSpring() {
+        return this._springEnabled;
+    }
+    /**
+     * When a spring counts as arrived: once less than this share of its way is left (default 0.0001, reached
+     * about 1.27 × duration after a start from rest). From then on the value is exactly the target.
+     */
+    setRestFraction(fraction) {
+        this._restFraction = Math.min(Math.max(fraction, 1e-12), 0.5);
+        return this;
+    }
+    get restFraction() {
+        return this._restFraction;
+    }
+    /** Give this property its own clock (milliseconds); null = the shared `InterpolatedProperty.defaultClock`. */
+    setClock(clock) {
+        this._clock = clock;
+        return this;
+    }
     get isInterpolating() {
         if (this._sinEnabled)
             return false; // sine mode overrides normal interpolation
-        if (this._animationStartTime === 0 || this._targetValue === null)
+        if (this._animationStartTime === null || this._targetValue === null)
             return false;
-        const now = performance.now();
-        const elapsed = (now - this._animationStartTime) / 1000;
-        return elapsed < this._duration;
+        if (this._springEnabled) {
+            return this._duration > 0 && this.springLeft(this.elapsed()) >= this._restFraction;
+        }
+        return this.elapsed() < this._duration;
+    }
+    /**
+     * How fast the value changes right now, per second. Numbers only; 0 for other types and at rest.
+     */
+    get velocity() {
+        if (this._sinEnabled) {
+            if (typeof this.targetValue !== 'number')
+                return 0;
+            const w = 2 * Math.PI * this._sinFrequencyHz;
+            return this._sinAmplitude * w * Math.cos(w * (this.now() - this._sinStartTimeMs) / 1000 + this._sinPhaseRad);
+        }
+        if (!this.isInterpolating)
+            return 0;
+        const start = this._startValue, target = this._targetValue;
+        if (typeof start !== 'number' || typeof target !== 'number')
+            return 0;
+        const tau = this.elapsed();
+        if (this._springEnabled) {
+            const w = this.springOmega, x = w * tau;
+            const lead = typeof this._springLead === 'number' ? this._springLead : start;
+            return w * Math.exp(-x) * ((lead - target) * (1 - x) - (start - target));
+        }
+        // the slope of the easing curve, measured over a small step
+        const t = tau / this._duration, h = 1e-4;
+        const a = Math.max(0, t - h), b = Math.min(1, t + h);
+        return (target - start) * (this._easing(b) - this._easing(a)) / ((b - a) * this._duration);
     }
     get duration() {
         return this._duration;
@@ -155,11 +280,12 @@ export class InterpolatedProperty extends SettingsProperty {
         this.value = newValue;
     }
     get progress() {
-        if (this._animationStartTime === 0)
+        if (this._animationStartTime === null)
             return 1;
-        const now = performance.now();
-        const elapsed = (now - this._animationStartTime) / 1000;
-        return Math.min(elapsed / this._duration, 1);
+        if (this._springEnabled) {
+            return this.isInterpolating ? 1 - this.springLeft(this.elapsed()) : 1;
+        }
+        return this._duration > 0 ? Math.min(this.elapsed() / this._duration, 1) : 1;
     }
     interpolate(start, end, t) {
         if (isSlerpable(start) && isSlerpable(end)) {
@@ -197,6 +323,12 @@ export class InterpolatedProperty extends SettingsProperty {
         this._duration = duration;
         return this;
     }
+    withSpring(enabled = true) {
+        return this.setSpring(enabled);
+    }
+    withClock(clock) {
+        return this.setClock(clock);
+    }
     withCurrentValueInUI(show = true) {
         this.showCurrentValueInUI = show;
         return this;
@@ -204,6 +336,9 @@ export class InterpolatedProperty extends SettingsProperty {
     clone() {
         const cloned = new InterpolatedProperty(this.name, this.targetValue, this._defaultValue, this._duration, this.groupName);
         cloned.setEasing(this._easing);
+        cloned.setClock(this._clock);
+        cloned.setSpring(this._springEnabled);
+        cloned.setRestFraction(this._restFraction);
         cloned.withCurrentValueInUI(this.showCurrentValueInUI);
         cloned.setBounds(this.boundsMin, this.boundsMax, this.boundsStep);
         this.getParents().forEach(p => cloned.addParent(p));
@@ -212,7 +347,7 @@ export class InterpolatedProperty extends SettingsProperty {
         cloned._sinAmplitude = this._sinAmplitude;
         cloned._sinFrequencyHz = this._sinFrequencyHz;
         cloned._sinPhaseRad = this._sinPhaseRad;
-        cloned._sinStartTimeMs = performance.now();
+        cloned._sinStartTimeMs = cloned.now();
         return cloned;
     }
     // === Public API: Sine animation ===
@@ -229,10 +364,11 @@ export class InterpolatedProperty extends SettingsProperty {
             if (typeof params.phaseRad === 'number')
                 this._sinPhaseRad = params.phaseRad;
         }
-        this._sinStartTimeMs = performance.now();
+        this._sinStartTimeMs = this.now();
         this._sinEnabled = true;
         // Stop any ongoing interpolation
-        this._animationStartTime = 0;
+        this._springLead = null;
+        this._animationStartTime = null;
         return this;
     }
     /** Disable sinusoidal animation and restore normal interpolation behavior. */
@@ -257,3 +393,5 @@ export class InterpolatedProperty extends SettingsProperty {
         return v;
     }
 }
+/** The clock of every property that has none of its own (milliseconds). */
+InterpolatedProperty.defaultClock = () => performance.now();
