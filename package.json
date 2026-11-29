@@ -1,6 +1,6 @@
 {
   "name": "@arkturian/typescript-utils",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "TypeScript utilities including InterpolatedProperty, Vector math, Quaternions, and Easing functions",
   "type": "module",
   "main": "dist/index.js",
@@ -9,12 +9,16 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./interpolated": {
+      "types": "./dist/properties/InterpolatedProperty.d.ts",
+      "import": "./dist/properties/InterpolatedProperty.js"
     }
   },
   "scripts": {
     "build": "tsc",
     "watch": "tsc --watch",
-    "test": "tsc --noEmit && esbuild test/layout.test.ts --bundle --platform=node --format=esm --outfile=test/.out/layout.mjs --log-level=error && node test/.out/layout.mjs",
+    "test": "tsc --noEmit && esbuild test/layout.test.ts test/interpolated.test.ts --bundle --platform=node --format=esm --outdir=test/.out --out-extension:.js=.mjs --log-level=error && node test/.out/layout.test.mjs && node test/.out/interpolated.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "repository": {

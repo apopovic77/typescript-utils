@@ -35,6 +35,8 @@ position.value = new Vector3(10, 5, 0); // Smooth movement!
 - ✅ Easing functions - Exponential, cubic, elastic, bounce, etc.
 - ✅ Event system - Subscribe to changes
 - ✅ Sine oscillation mode - Built-in wiggle/breathing effects
+- ✅ Spring mode - A new target on the way keeps position and speed, no kink
+- ✅ Exchangeable clock - Tests, slow motion and paused scenes without touching the code
 - ✅ UI integration - Automatic metadata for UI generation
 
 ### 📐 Vector Math
@@ -200,6 +202,54 @@ globalOpacity.value = 0.5; // All entities fade to 50%
 
 // Override for specific entity
 entityOpacity.value = 1.0; // This entity stays at 100%
+```
+
+### Spring Mode
+
+By default a property follows its easing curve; a new target in the middle of the way starts the curve again
+from where the value is, so the speed jumps. In spring mode the value moves like a critically damped spring,
+in closed form: a new target keeps both where the value is and how fast it moves, however often it changes.
+
+```typescript
+const x = new InterpolatedProperty('x', 0, null, 0.6).setSpring();
+
+x.value = 100;        // starts with speed 0, 99.9 % of the way after 0.6 s
+// ... 0.2 s later, still moving:
+x.value = -40;        // turns round smoothly, no jump in speed
+x.velocity;           // how fast it changes right now, per second (numbers)
+x.isInterpolating;    // false once it has arrived; the value is then exactly the target
+```
+
+- Works for numbers and for everything that can `lerp` (Vector3, Color, your own types): a vector moves
+  exactly like its components would. Rotations (`slerp`) do not jump and arrive; values that cannot be mixed
+  switch on the way.
+- `duration` is the time a move from rest needs for 99.9 % of its way. The easing is not used in spring mode.
+- A spring counts as arrived once less than 0.0001 of its way is left (about 1.27 × duration from rest);
+  `setRestFraction` changes that.
+- `setSpring(false)` goes back to the easing curve, also in the middle of a move.
+
+### Without three.js
+
+The package entry also carries the vector and colour types, which import `three`. A project that only wants
+the property (a 2D canvas, a server) imports it on its own path and needs no `three`:
+
+```typescript
+import { InterpolatedProperty } from '@arkturian/typescript-utils/interpolated';
+```
+
+### The Clock
+
+Time comes from `performance.now()` unless you say otherwise. Tests, slow motion or a paused scene set their
+own clock (milliseconds), for all properties or for one:
+
+```typescript
+let now = 0;
+InterpolatedProperty.defaultClock = () => now;      // all properties without a clock of their own
+const p = new InterpolatedProperty('p', 0, null, 1).setClock(() => now / 4);   // this one runs four times slower
+
+p.value = 10;
+now = 2000;           // "two seconds later"
+p.value;              // deterministic
 ```
 
 ### Sine Oscillation Mode
