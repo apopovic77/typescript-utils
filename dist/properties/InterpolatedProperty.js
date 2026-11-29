@@ -11,7 +11,8 @@ const SPRING_DONE = 9.233;
  *   `duration` seconds. A new target in the middle of the way starts the curve again from where the value is.
  * - spring (`setSpring()`): critically damped, in closed form. A new target in the middle of the way keeps
  *   both where the value is and how fast it moves, so there is no kink however often the target changes.
- *   `duration` is the time a move from rest needs for 99.9 % of its way; the easing is not used.
+ *   `duration` is the time a move from rest needs for 99.9 % of its way; the easing is not used. A changed
+ *   duration counts from the next target on, the running move keeps its own.
  *
  * Time comes from a clock in milliseconds: the browser's high-resolution clock unless another one is set for
  * all properties (`InterpolatedProperty.defaultClock`) or for one (`setClock`), e.g. for tests, slow motion
@@ -34,6 +35,8 @@ export class InterpolatedProperty extends SettingsProperty {
         this._springEnabled = false;
         /** Where the value would be heading at the start of the move: start + velocity/ω (the start itself from rest). */
         this._springLead = null;
+        /** The stiffness ω of the running move (from the duration at its start; a later setDuration counts from the next target on). */
+        this._moveOmega = 0;
         /** A spring counts as arrived when less than this share of its way is left. */
         this._restFraction = 1e-4;
         // === Sin animation mode (numeric-only) ===
@@ -64,9 +67,9 @@ export class InterpolatedProperty extends SettingsProperty {
     elapsed() {
         return this._animationStartTime === null ? 0 : Math.max(0, (this.now() - this._animationStartTime) / 1000);
     }
-    /** The stiffness ω of the spring for the current duration. */
+    /** The stiffness ω a move gets that starts now: 99.9 % of the way after the duration. */
     get springOmega() {
-        return SPRING_DONE / this._duration;
+        return this._duration > 0 ? SPRING_DONE / this._duration : Infinity;
     }
     /**
      * The share of the way a spring has left after `tau` seconds: (1 + ωτ)·e^(−ωτ), falling from 1 to 0.
@@ -75,7 +78,7 @@ export class InterpolatedProperty extends SettingsProperty {
      * so it also works for vectors, colours and anything else that can lerp.
      */
     springLeft(tau) {
-        const x = this.springOmega * tau;
+        const x = this._moveOmega * tau;
         return (1 + x) * Math.exp(-x);
     }
     duGetValue() {
@@ -102,7 +105,7 @@ export class InterpolatedProperty extends SettingsProperty {
         }
         const elapsed = this.elapsed();
         if (this._springEnabled) {
-            const x = this.springOmega * elapsed;
+            const x = this._moveOmega * elapsed;
             const from = this.interpolate(this._startValue, this._springLead ?? this._startValue, x / (1 + x));
             return this.interpolate(this._targetValue, from, (1 + x) * Math.exp(-x));
         }
@@ -128,10 +131,16 @@ export class InterpolatedProperty extends SettingsProperty {
         }
         if (this.isInterpolating) {
             if (this._springEnabled && newValue !== null) {
-                // keep the speed: the new lead is where the value was heading, start + velocity/ω,
+                // keep the speed: the new lead is where the value was heading, value + velocity/ω,
                 // which is the old lead drawn towards the old target by e^(−ωτ)
+                const was = this._moveOmega, next = this.springOmega;
                 const lead = this._springLead ?? this._startValue;
-                this._springLead = this.interpolate(this._targetValue, lead, Math.exp(-this.springOmega * this.elapsed()));
+                let heading = this.interpolate(this._targetValue, lead, Math.exp(-was * this.elapsed()));
+                // another duration from here on: the same speed is another distance ahead
+                if (next !== was)
+                    heading = Number.isFinite(next) ? this.interpolate(oldValue, heading, was / next) : null;
+                this._springLead = heading;
+                this._moveOmega = next;
             }
             else {
                 this._springLead = null;
@@ -143,6 +152,7 @@ export class InterpolatedProperty extends SettingsProperty {
         }
         this._targetValue = newValue;
         this._springLead = null; // from rest
+        this._moveOmega = this.springOmega;
         if (newValue === null) {
             this._animationStartTime = null;
             return;
@@ -193,9 +203,13 @@ export class InterpolatedProperty extends SettingsProperty {
             const speed = this.velocity;
             this._startValue = current;
             this._springLead = enabled && typeof current === 'number' && this._duration > 0
-                ? (current + speed * this._duration / SPRING_DONE)
+                ? (current + speed / this.springOmega)
                 : null;
+            this._moveOmega = this.springOmega;
             this._animationStartTime = this.now();
+        }
+        else {
+            this._animationStartTime = null; // a move that ended long ago is not a move of the other kind
         }
         this._springEnabled = enabled;
         return this;
@@ -225,7 +239,7 @@ export class InterpolatedProperty extends SettingsProperty {
         if (this._animationStartTime === null || this._targetValue === null)
             return false;
         if (this._springEnabled) {
-            return this._duration > 0 && this.springLeft(this.elapsed()) >= this._restFraction;
+            return Number.isFinite(this._moveOmega) && this.springLeft(this.elapsed()) >= this._restFraction;
         }
         return this.elapsed() < this._duration;
     }
@@ -246,7 +260,7 @@ export class InterpolatedProperty extends SettingsProperty {
             return 0;
         const tau = this.elapsed();
         if (this._springEnabled) {
-            const w = this.springOmega, x = w * tau;
+            const w = this._moveOmega, x = w * tau;
             const lead = typeof this._springLead === 'number' ? this._springLead : start;
             return w * Math.exp(-x) * ((lead - target) * (1 - x) - (start - target));
         }

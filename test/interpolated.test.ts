@@ -131,6 +131,30 @@ const OMEGA = (duration: number) => 9.233 / duration;
   ok(worst < 1e-6 && worstV < 1e-3, `five targets on the way: value and speed never jump, same path as the integrated spring (off by ${worst.toExponential(1)}, speed ${worstV.toExponential(1)})`);
   at(2); ok(q.value === 55 && !q.isInterpolating, 'and it comes to rest on the last target');
 
+  // another duration on the way: counts from the next target on, and nothing jumps
+  at(0);
+  const u = num(0, 0.4).setSpring();
+  u.value = 50; at(0.1);
+  const ux = u.value!, uv = u.velocity;
+  u.setDuration(1.2);
+  ok(near(u.value!, ux, 1e-12) && near(u.velocity, uv, 1e-9), 'a new duration alone changes nothing on the running move');
+  u.value = -20;
+  ok(near(u.value!, ux, 1e-9) && near(u.velocity, uv, 1e-6), 'a new target with another duration: same value, same speed');
+  {
+    const wu = OMEGA(1.2); let xx = ux, vv = uv, off = 0; const hh = 0.0005;
+    const f = (a: number, b: number) => -2 * wu * b - wu * wu * (a + 20);
+    for (let i = 0; i < 1200; i++) {
+      at(0.1 + i * hh); off = Math.max(off, Math.abs(u.value! - xx));
+      const k1x = vv, k1v = f(xx, vv), k2x = vv + hh / 2 * k1v, k2v = f(xx + hh / 2 * k1x, vv + hh / 2 * k1v);
+      const k3x = vv + hh / 2 * k2v, k3v = f(xx + hh / 2 * k2x, vv + hh / 2 * k2v), k4x = vv + hh * k3v, k4v = f(xx + hh * k3x, vv + hh * k3v);
+      xx += hh / 6 * (k1x + 2 * k2x + 2 * k3x + k4x); vv += hh / 6 * (k1v + 2 * k2v + 2 * k3v + k4v);
+    }
+    ok(off < 1e-6, `and from there the slower spring (off by ${off.toExponential(1)})`);
+  }
+  at(0);
+  const st = num(0, 0.2); st.value = 1; at(50); st.setSpring();
+  ok(!st.isInterpolating && st.value === 1, 'switching to spring long after a move: at rest');
+
   // rest fraction
   at(0);
   const r = num(0, 1).setSpring().setRestFraction(0.001);

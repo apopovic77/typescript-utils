@@ -11,7 +11,8 @@ export type PropertyClock = () => number;
  *   `duration` seconds. A new target in the middle of the way starts the curve again from where the value is.
  * - spring (`setSpring()`): critically damped, in closed form. A new target in the middle of the way keeps
  *   both where the value is and how fast it moves, so there is no kink however often the target changes.
- *   `duration` is the time a move from rest needs for 99.9 % of its way; the easing is not used.
+ *   `duration` is the time a move from rest needs for 99.9 % of its way; the easing is not used. A changed
+ *   duration counts from the next target on, the running move keeps its own.
  *
  * Time comes from a clock in milliseconds: the browser's high-resolution clock unless another one is set for
  * all properties (`InterpolatedProperty.defaultClock`) or for one (`setClock`), e.g. for tests, slow motion
@@ -33,6 +34,8 @@ export declare class InterpolatedProperty<T> extends SettingsProperty<T> {
     private _springEnabled;
     /** Where the value would be heading at the start of the move: start + velocity/ω (the start itself from rest). */
     private _springLead;
+    /** The stiffness ω of the running move (from the duration at its start; a later setDuration counts from the next target on). */
+    private _moveOmega;
     /** A spring counts as arrived when less than this share of its way is left. */
     private _restFraction;
     private _sinEnabled;
@@ -45,7 +48,7 @@ export declare class InterpolatedProperty<T> extends SettingsProperty<T> {
     protected now(): number;
     /** Seconds since the running move began (0 if none is running). */
     private elapsed;
-    /** The stiffness ω of the spring for the current duration. */
+    /** The stiffness ω a move gets that starts now: 99.9 % of the way after the duration. */
     private get springOmega();
     /**
      * The share of the way a spring has left after `tau` seconds: (1 + ωτ)·e^(−ωτ), falling from 1 to 0.
